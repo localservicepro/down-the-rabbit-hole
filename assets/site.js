@@ -161,42 +161,12 @@
     if (location.hash === '#quote') openQuote();
   }
 
-  /* Quote forms. The CRM tracking script (external-tracking.js) listens for submit events on the page and
-     may stop them or cancel their default. To stay independent of it we:
-     1. catch the submit button click in the capture phase on window (runs before every other listener),
-     2. validate, then dispatch our own submit event so the tracking script can still read the fields,
-     3. redirect to the thank-you page on a timer that no other listener can cancel. */
+  /* Quote forms post (multipart) to Sales Brain's lead endpoint (the form's action), which puts the lead into
+     the CRM. With JS we validate, send the same FormData with fetch() and go to the thank-you page; if the
+     request fails on the network, the form falls back to a normal post, which lands on the thank-you page too. */
   function loadLead() { try { return JSON.parse(sessionStorage.getItem('dtrh_lead') || '{}') || {}; } catch (x) { return {}; } }
   function saveLead(d) { try { sessionStorage.setItem('dtrh_lead', JSON.stringify(d)); } catch (x) {} }
   function firstName(full) { var f = (full || '').trim().split(/\s+/)[0] || ''; return f ? f.charAt(0).toUpperCase() + f.slice(1) : ''; }
-  /* Watch the CRM tracking script's requests, so the page does not leave while it is still sending.
-     A form with photos goes out as one multipart upload, which browsers cancel when the page navigates
-     away; on a slow phone connection that upload can take several seconds. */
-  var trackerCalls = [];
-  if (window.fetch) {
-    var nativeFetch = window.fetch;
-    window.fetch = function (input) {
-      var p = nativeFetch.apply(this, arguments);
-      try {
-        var u = typeof input === 'string' ? input : (input && input.url) || '';
-        if (u.indexOf('/external-tracking/events') > -1) trackerCalls.push({ t: Date.now(), done: p.then(function () {}, function () {}) });
-      } catch (x) {}
-      return p;
-    };
-  }
-  /* Resolves when every tracker request started since `since` has finished. If none has started
-     within `startWait` ms, resolves anyway. */
-  function trackerSent(since, startWait) {
-    return new Promise(function (resolve) {
-      var began = Date.now();
-      (function check() {
-        var mine = trackerCalls.filter(function (c) { return c.t >= since; });
-        if (mine.length) return Promise.all(mine.map(function (c) { return c.done; })).then(resolve);
-        if (Date.now() - began > startWait) return resolve();
-        setTimeout(check, 100);
-      })();
-    });
-  }
 
   /* Photo picker: shrink each photo in the browser (max 1600px JPEG) so uploads are quick and fit the request limit. */
   var MAX_PHOTOS = 5, PHOTO_BUDGET = 3500000;
@@ -259,9 +229,8 @@
     });
   });
 
-  /* LSP's tracking script uploads the files that are in a named file input when the form is submitted.
-     The picker is emptied after each pick (so photos can be added in several goes), so put the shrunk
-     photos back into it, as JPEG files, just before the submission goes out. */
+  /* The photos go out in the named file input ("photos"). The picker is emptied after each pick (so photos can
+     be added in several goes), so put the shrunk photos back into it, as JPEG files, just before sending. */
   function dataUrlToFile(d, name) {
     var bin = atob(d.split(',')[1]), n = bin.length, u = new Uint8Array(n);
     while (n--) u[n] = bin.charCodeAt(n);
@@ -282,8 +251,8 @@
   function startSend(form) {
     if (form.dataset.sending) return false;
     form.classList.add('touched');
-    var hp = form.querySelector('.hp input');
-    if (hp && hp.value) {
+    var hp = [].some.call(form.querySelectorAll('.hp input'), function (i) { return i.value; });
+    if (hp) {
       /* Honeypot filled: almost certainly a bot. Show the thank-you page but do not pass the submission on. */
       form.dataset.sending = '1';
       setTimeout(function () { window.location.assign(form.dataset.thankYou || '/thank-you'); }, 300);
@@ -309,36 +278,19 @@
       saveLead({ name: val('full_name'), email: val('email'), phone: val('phone'), returning: ret.value });
     }
     if (window.fbq) { try { window.fbq('track', 'Lead'); } catch (x) {} }
-    /* Move on once the CRM tracking script has finished sending the form, photos included
-       (never longer than 25 seconds; the 30-second timer below is a final fallback). */
-    var went = false, since = Date.now() - 200;
+    var went = false;
     var go = function () { if (!went) { went = true; window.location.assign(dest); } };
-    var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
-    Promise.race([ensureTracker().then(function () { return trackerSent(since, 4000); }).then(function () { return wait(300); }), wait(25000)]).then(go, go);
-    setTimeout(go, 30000);
+    var fallback = function () { if (!went) { went = true; HTMLFormElement.prototype.submit.call(form); } };
+    if (!window.fetch || !window.FormData) { fallback(); return true; }
+    fetch(form.action, { method: 'POST', body: new FormData(form), headers: { Accept: 'application/json' } })
+      .then(function (r) { if (r.ok) go(); else fallback(); }, fallback);
     return true;
   }
-  window.addEventListener('click', function (e) {
-    var btn = e.target && e.target.closest ? e.target.closest('.quote-form .fsubmit') : null;
-    if (!btn) return;
-    var form = quoteFormOf(btn);
-    e.preventDefault();
-    if (!startSend(form)) { e.stopImmediatePropagation(); return; }
-    /* Let the tracking script see a real submit event with the values in place. A synthetic submit does
-       not trigger native navigation, so nothing else has to be cancelled. */
-    ensureTracker().then(function () {
-      var ev;
-      try { ev = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: btn }); }
-      catch (x) { ev = document.createEvent('Event'); ev.initEvent('submit', true, true); }
-      form.dispatchEvent(ev);
-    });
-  }, true);
   window.addEventListener('submit', function (e) {
     var form = quoteFormOf(e.target);
     if (!form) return;
-    e.preventDefault(); /* never let the browser navigate with the field values in the URL */
-    if (form.dataset.sending) return; /* our own dispatched event: pass it on to other listeners */
-    if (!startSend(form)) e.stopImmediatePropagation(); /* Enter key on an invalid form */
+    e.preventDefault();
+    startSend(form);
   }, true);
   /* Multi-select "Service needed": checkboxes write one comma-separated value into the named field,
      so the CRM receives a single service_needed value. */
@@ -363,6 +315,10 @@
     document.addEventListener('click', function (e) { if (!ms.contains(e.target)) openMs(ms, false); });
   });
   document.querySelectorAll('.quote-form').forEach(function (form) {
+    /* With JS, validation messages are our own (startSend); without JS the browser validates. The multi-select
+       value is required only with JS, because only JS can fill it from the checkboxes. */
+    form.noValidate = true;
+    form.querySelectorAll('[data-required]').forEach(function (c) { c.required = true; });
     var src = form.querySelector('[name=source_page]'); if (src) src.value = location.href;
     form.querySelectorAll('input, select, textarea').forEach(function (c) {
       c.addEventListener('input', function () { if (form.checkValidity()) showError(form, false); });
@@ -427,25 +383,5 @@
     window.fbq('init', '25766325546287202');
     window.fbq('track', 'PageView');
   }
-  /* CRM tracking script (external-tracking.js). It initialises immediately when loaded after the page is
-     ready and attaches to every form (plus a MutationObserver for later forms), so it is loaded lazily too.
-     A quote submit waits for it (ensureTracker) so no submission is missed. */
-  var trackerPromise = null;
-  function ensureTracker() {
-    if (trackerPromise) return trackerPromise;
-    var id = document.documentElement.getAttribute('data-tracking-id');
-    if (!id) return (trackerPromise = Promise.resolve());
-    trackerPromise = new Promise(function (resolve) {
-      var s = document.createElement('script');
-      s.src = 'https://app.downtherabbitholeaust.com/js/external-tracking.js';
-      s.setAttribute('data-tracking-id', id);
-      s.async = true;
-      s.onload = function () { setTimeout(resolve, 50); };
-      s.onerror = function () { resolve(); };
-      setTimeout(resolve, 4000);
-      document.head.appendChild(s);
-    });
-    return trackerPromise;
-  }
-  whenIdleOrInteracted(function () { ensureTracker(); loadPixel(); }, 5000);
+  whenIdleOrInteracted(function () { loadPixel(); }, 5000);
 })();

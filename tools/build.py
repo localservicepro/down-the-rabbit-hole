@@ -21,7 +21,8 @@ MAP_EMBED = "https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d416436.695680
 HOURS = "Mon–Thu 8am–5pm · Fri 9am–5pm · Sat–Sun closed"
 OWNER = "Michael Robinson"
 OWNER_ID = SITE + "/#owner"
-TRACKING_ID = "tk_6f4c1089fe214ae6baa8c2dc37522e82"
+# Quote forms post to Sales Brain, which puts each lead into the client's CRM (inputs/lead-form.json).
+LEAD_ACTION = "https://app.salesbrain.com.au/api/lead/780e9a24-7038-4bd1-89a8-6236572b1643"
 REVIEW_WIDGET_JS = "https://app.downtherabbitholeaust.com/reputation/assets/review-widget.js"
 REVIEW_WIDGET_SRC = "https://app.downtherabbitholeaust.com/reputation/widgets/review_widget/3yb7gzTYYnwm3QAH6nFW?widgetId=6abe618b07d8dcd57f696246"
 THANK_YOU = "/thank-you"
@@ -323,7 +324,7 @@ SIZE_OPTIONS = ["Courtyard or unit (under 200 m²)", "Standard block (200–600 
 
 def pills(prefix, key, label, options, hint=""):
     """Required single-choice question rendered as pill buttons (native radios, so validation and the
-    CRM tracking script both see a normal named field)."""
+    the CRM both see a normal named field)."""
     opts = "".join(f'<label class="pill"><input type="radio" name="{key}" data-field="{key}" value="{esc(v)}" required><span>{esc(t)}</span></label>'
                    for v, t in options)
     hint_html = f' <span>{esc(hint)}</span>' if hint else ""
@@ -333,9 +334,9 @@ def pills(prefix, key, label, options, hint=""):
 def quote_form(prefix, compact=False):
     """Custom quote form. Field names match the LSP (Local Service Pro CRM) contact fields: full_name, email, phone,
     property_address, suburb, postal_code, property_size, service_needed, job_notes, how_did_you_find_us and
-    who_referred_you, plus the photos in attach_a_photo (an LSP file-upload field). The external tracking script
-    captures the submission (it uploads the files in a named file input); the page then redirects to the
-    thank-you page. LSP also matches each field's label text against its fields' display names, so the labels
+    who_referred_you, plus the photos (file input "photos", mapped by Sales Brain to the LSP "Attach a photo" field).
+    The form posts (multipart) to Sales Brain's lead endpoint (LEAD_ACTION), which puts the lead into the CRM;
+    the page then goes to the thank-you page. LSP also matches each field's label text against its fields' display names, so the labels
     of these two must read exactly like the LSP field names ("How did you find us?", "Who referred you?").
     Hints go in data-hint, which CSS draws after the label, so they are not part of the label text."""
     def f(key, label, tag="input", extra="", required=True, span=False, options=None, placeholder="", hint=None):
@@ -360,10 +361,10 @@ def quote_form(prefix, compact=False):
                 f'<button type="button" class="ms-toggle" id="{i}-toggle" aria-expanded="false" aria-controls="{i}-panel"><span class="ms-summary">Select…</span></button>'
                 f'<div class="ms-panel" id="{i}-panel" role="group" aria-labelledby="{i}-label" hidden><div class="ms-grid">{opts}</div>'
                 f'<button type="button" class="ms-done">Done</button></div>'
-                f'<input class="ms-value" type="text" id="{i}" name="{key}" data-field="{key}" required tabindex="-1" aria-hidden="true" autocomplete="off"></div>')
+                f'<input class="ms-value" type="text" id="{i}" name="{key}" data-field="{key}" data-required tabindex="-1" aria-hidden="true" autocomplete="off"></div>')
     returning = pills(prefix, "returning_customer", "Have you used Down the Rabbit Hole AUST before?",
                       [("Yes", "Yes, I have"), ("No", "No, I'm new")])
-    return f'''<form class="quote-form{" compact" if compact else ""}" id="{prefix}-form" novalidate="" data-thank-you="{THANK_YOU}" aria-label="Request a free quote">
+    return f'''<form class="quote-form{" compact" if compact else ""}" id="{prefix}-form" action="{LEAD_ACTION}" method="POST" enctype="multipart/form-data" data-thank-you="{THANK_YOU}" aria-label="Request a free quote">
   <div class="fgrid">
     {returning}
     {f("full_name", "Full name", extra=' type="text" autocomplete="name"', placeholder="Jane Citizen")}
@@ -380,13 +381,14 @@ def quote_form(prefix, compact=False):
     <div class="fld span photos" data-photos>
       <span class="photos-label" id="{prefix}-photos-label">Photos of the job <span>(optional, up to 5)</span></span>
       <label class="photo-add" for="{prefix}-photos">{icon("camera")}<span><strong>Add photos</strong><small>A few snaps of the lawn or garden help us quote accurately</small></span></label>
-      <input class="photo-input" type="file" id="{prefix}-photos" name="attach_a_photo" data-field="attach_a_photo" accept="image/*" multiple aria-labelledby="{prefix}-photos-label">
+      <input class="photo-input" type="file" id="{prefix}-photos" name="photos" data-field="attach_a_photo" accept="image/*" multiple aria-labelledby="{prefix}-photos-label">
       <ul class="photo-list" aria-live="polite"></ul>
       <p class="photo-msg" role="status" hidden></p>
     </div>
   </div>
-  <div class="hp" aria-hidden="true"><label for="{prefix}-qf-extra">Leave this field empty</label><input type="text" id="{prefix}-qf-extra" name="qf_extra" tabindex="-1" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></div>
+  <div class="hp" aria-hidden="true"><label for="{prefix}-qf-extra">Leave this field empty</label><input type="text" id="{prefix}-qf-extra" name="qf_extra" tabindex="-1" autocomplete="off" data-lpignore="true" data-1p-ignore="true"><label for="{prefix}-hp-url">Website</label><input type="text" id="{prefix}-hp-url" name="_hp_url" tabindex="-1" autocomplete="off" data-lpignore="true" data-1p-ignore="true"></div>
   <input type="hidden" name="source_page" value="">
+  <input type="hidden" name="redirect" value="{SITE}{THANK_YOU}">
   <button class="btn btn-primary fsubmit" type="submit"><span class="fsubmit-label">Send my quote request</span> {icon("arrow")}</button>
   <p class="fnote">Free, no-obligation quote. We reply by phone or email during business hours. Or text <a href="{SMS}">{PHONE}</a>.</p>
   <p class="ferror" role="alert" hidden>Please check the highlighted fields.</p>
@@ -513,7 +515,7 @@ def page(*, path, title, description, body, graph, active="", over_hero=False, o
     og_image = og_image or f"{SITE}/images/{HERO_IMAGE}.webp"
     robots_tag = f'<meta name="robots" content="{robots or "index, follow, max-image-preview:large"}">'
     return f'''<!DOCTYPE html>
-<html lang="en-AU" data-tracking-id="{TRACKING_ID}">
+<html lang="en-AU">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
